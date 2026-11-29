@@ -6,7 +6,7 @@ import {
   MIN_PASSWORD_CHARS,
   type PasswordScore,
   passwordScore,
-} from '@/lib/password';
+} from '@/lib/validation/password';
 import { m } from '@/paraglide/messages.js';
 
 // One entry per score (index = score): how many of the 4 bars are lit,

@@ -1,4 +1,5 @@
-//! Integration tests for POST /auth/register (US-01), against a real Postgres (db-test).
+//! Integration tests for registration (US-01) and login security (US-02),
+//! against a real Postgres (db-test).
 //! Run with `just test`: it starts db-test and applies migrations first.
 //!
 //! Every test uses a fresh email and VAT number, so tests can run in
@@ -6,7 +7,7 @@
 
 use api::{
     build_app,
-    entities::{companies, memberships, users},
+    entities::{companies, memberships, sessions, users},
     state::AppState,
 };
 use axum::{
@@ -15,8 +16,12 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
+use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
+    Set,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -351,4 +356,139 @@ async fn missing_company_is_rejected() {
     let response = send(&app, "POST", "/api/auth/register", Some(body), None).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body_json(response).await["code"], "invalid_request");
+}
+
+// ── Login security (US-02.2 / STA-4) ────────────────────────────────
+
+/// Registers a fresh owner and returns (email, session cookie).
+async fn register_owner(app: &TestApp) -> (String, String) {
+    let email = unique_email();
+    let response =
+        send(app, "POST", "/api/auth/register", Some(register_body(&email, &unique_vat())), None)
+            .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let cookie = session_cookie(&response);
+    (email, cookie)
+}
+
+/// Tries to log in and returns the HTTP status.
+async fn login_status(app: &TestApp, email: &str, password: &str) -> StatusCode {
+    send(
+        app,
+        "POST",
+        "/api/auth/login",
+        Some(json!({ "email": email, "password": password })),
+        None,
+    )
+    .await
+    .status()
+}
+
+/// The only session of this user (a freshly registered owner has exactly one).
+async fn only_session(app: &TestApp, email: &str) -> sessions::Model {
+    let user = user_by_email(app, email).await.unwrap();
+    sessions::Entity::find()
+        .filter(sessions::Column::UserId.eq(user.id))
+        .one(&app.db)
+        .await
+        .unwrap()
+        .expect("the user should have a session")
+}
+
+/// Moves this user's session `last_seen_at` into the past, to fake idle time.
+async fn set_last_seen(app: &TestApp, email: &str, ago: Duration) {
+    let mut session = only_session(app, email).await.into_active_model();
+    session.last_seen_at = Set((Utc::now() - ago).into());
+    session.update(&app.db).await.unwrap();
+}
+
+/// AC 1: after five wrong passwords, even the RIGHT password is refused.
+#[tokio::test]
+async fn five_failures_lock_the_account() {
+    let app = app().await;
+    let (email, _) = register_owner(&app).await;
+
+    for _ in 0..5 {
+        assert_eq!(login_status(&app, &email, "wrong-password").await, StatusCode::UNAUTHORIZED);
+    }
+
+    assert_eq!(login_status(&app, &email, PASSWORD).await, StatusCode::UNAUTHORIZED);
+    assert!(user_by_email(&app, &email).await.unwrap().locked_until.is_some());
+}
+
+/// "Consecutive": a successful login in between resets the counter.
+#[tokio::test]
+async fn success_resets_the_failure_counter() {
+    let app = app().await;
+    let (email, _) = register_owner(&app).await;
+
+    for _ in 0..4 {
+        login_status(&app, &email, "wrong-password").await;
+    }
+    assert_eq!(login_status(&app, &email, PASSWORD).await, StatusCode::NO_CONTENT);
+    for _ in 0..4 {
+        login_status(&app, &email, "wrong-password").await;
+    }
+
+    assert_eq!(login_status(&app, &email, PASSWORD).await, StatusCode::NO_CONTENT);
+}
+
+/// "Temporarily": once locked_until is in the past, the right password works again.
+#[tokio::test]
+async fn expired_lock_allows_login() {
+    let app = app().await;
+    let (email, _) = register_owner(&app).await;
+
+    let mut user = user_by_email(&app, &email).await.unwrap().into_active_model();
+    user.locked_until = Set(Some((Utc::now() - Duration::minutes(1)).into()));
+    user.update(&app.db).await.unwrap();
+
+    assert_eq!(login_status(&app, &email, PASSWORD).await, StatusCode::NO_CONTENT);
+    assert!(user_by_email(&app, &email).await.unwrap().locked_until.is_none());
+}
+
+/// AC 2: a session left idle too long is refused, and removed.
+#[tokio::test]
+async fn idle_session_is_rejected() {
+    let app = app().await;
+    let (email, cookie) = register_owner(&app).await;
+    let session_id = only_session(&app, &email).await.id;
+
+    set_last_seen(&app, &email, Duration::hours(1)).await;
+
+    let response = send(&app, "GET", "/api/auth/me", None, Some(&cookie)).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(sessions::Entity::find_by_id(session_id).one(&app.db).await.unwrap().is_none());
+}
+
+/// An active user is NOT logged out: each request pushes last_seen_at forward.
+#[tokio::test]
+async fn activity_refreshes_last_seen() {
+    let app = app().await;
+    let (email, cookie) = register_owner(&app).await;
+
+    set_last_seen(&app, &email, Duration::minutes(5)).await;
+
+    let response = send(&app, "GET", "/api/auth/me", None, Some(&cookie)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let last_seen = only_session(&app, &email).await.last_seen_at.with_timezone(&Utc);
+    assert!(Utc::now() - last_seen < Duration::minutes(1), "last_seen_at was not refreshed");
+}
+
+/// AC 3 (US-09): users of a suspended company can't log in.
+#[tokio::test]
+async fn suspended_company_blocks_login() {
+    let app = app().await;
+    let email = unique_email();
+    let vat = unique_vat();
+    let response =
+        send(&app, "POST", "/api/auth/register", Some(register_body(&email, &vat)), None).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let mut company = company_by_vat(&app, &vat).await.unwrap().into_active_model();
+    company.suspended_at = Set(Some(Utc::now().into()));
+    company.update(&app.db).await.unwrap();
+
+    assert_eq!(login_status(&app, &email, PASSWORD).await, StatusCode::FORBIDDEN);
 }

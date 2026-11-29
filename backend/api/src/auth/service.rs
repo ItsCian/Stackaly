@@ -3,8 +3,19 @@
 
 use chrono::{Duration, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, NotSet,
-    QueryFilter, QuerySelect, Set, SqlErr, TransactionTrait, entity::prelude::DateTimeWithTimeZone,
+    ActiveModelTrait,
+    ColumnTrait,
+    ConnectionTrait,
+    DatabaseConnection,
+    DbErr,
+    EntityTrait,
+    NotSet,
+    QueryFilter,
+    Set,
+    SqlErr,
+    TransactionTrait,
+    entity::prelude::DateTimeWithTimeZone,
+    sea_query::{Expr, ExprTrait}, // Expr: SQL expressions in update_many; ExprTrait: gives .add(1)
 };
 use secrecy::ExposeSecret;
 use uuid::Uuid;
@@ -20,6 +31,19 @@ use crate::{
 
 /// How long a session stays valid after login (one working day).
 pub const SESSION_DURATION_HOURS: i64 = 12;
+
+/// A session with no request for this long is rejected (STA-4).
+pub const IDLE_TIMEOUT_MINUTES: i64 = 30;
+
+/// `last_seen_at` is only rewritten when older than this, so a page that
+/// fires ten API calls costs one DB write, not ten.
+pub const LAST_SEEN_REFRESH_MINUTES: i64 = 1;
+
+/// Consecutive wrong passwords before the account is locked (cahier des charges, US-02).
+pub const MAX_FAILED_LOGINS: i32 = 5;
+
+/// How long a locked account stays locked.
+pub const LOCKOUT_MINUTES: i64 = 15;
 
 /// What a successful login gives back to the handler.
 pub struct NewSession {
@@ -67,6 +91,7 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
     let email = normalize_email(&input.email);
     let user = users::Entity::find().filter(users::Column::Email.eq(email)).one(db).await?;
 
+    // ── Expensive part: runs for EVERY attempt (timing protection) ──
     let password_hash = match &user {
         Some(u) => u.password_hash.clone(),
         None => super::password::DUMMY_HASH.clone(),
@@ -84,28 +109,66 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
         Err(err) => return Err(AppError::Internal(format!("password check task failed: {err}"))),
     };
 
+    // ── Decisions: only now that the slow hash has run ──
+    // Every refusal before the password is confirmed returns the SAME error,
+    // so an attacker can't tell "unknown", "locked" and "wrong password" apart.
+    let now = Utc::now();
+
+    // 1. Unknown email
     let user = match user {
-        Some(u) if password_ok => u,
-        _ => return Err(AppError::InvalidCredentials),
+        Some(u) => u,
+        None => return Err(AppError::InvalidCredentials),
     };
 
+    // 2. Locked: refused even with the right password, and NOT counted
+    //    (counting would let an attacker extend the lock forever).
+    let locked = user.locked_until.is_some_and(|until| until.with_timezone(&Utc) > now);
+    if locked {
+        return Err(AppError::InvalidCredentials);
+    }
+
+    // 3. Wrong password: count it (locks at MAX_FAILED_LOGINS)
+    if !password_ok {
+        record_failed_login(db, user.id).await?;
+        return Err(AppError::InvalidCredentials);
+    }
+
+    // Past this point the password is right, so specific messages are fine.
     if user.disabled_at.is_some() {
         return Err(AppError::Forbidden("This account is disabled".into()));
     }
 
-    let active_memberships = memberships::Entity::find()
+    // Every company the user still belongs to, with the company row next to it.
+    // find_also_related = LEFT JOIN companies → Vec<(membership, Option<company>)>
+    let memberships_with_company = memberships::Entity::find()
+        .find_also_related(companies::Entity)
         .filter(memberships::Column::UserId.eq(user.id))
         .filter(memberships::Column::DeactivatedAt.is_null())
-        .limit(2)
         .all(db)
         .await?;
 
-    let active_company_id: Option<Uuid> = match active_memberships.as_slice() {
-        [only] => Some(only.company_id),
+    // Keep only companies that are neither suspended (US-09) nor closed.
+    let usable_company_ids: Vec<Uuid> = memberships_with_company
+        .iter()
+        .filter_map(|(membership, company)| match company {
+            Some(c) if c.suspended_at.is_none() && c.closed_at.is_none() => {
+                Some(membership.company_id)
+            }
+            _ => None,
+        })
+        .collect();
+
+    // Belongs to companies, but none of them is usable → can't log in.
+    // (No membership at all, e.g. the super-admin, is still allowed.)
+    if !memberships_with_company.is_empty() && usable_company_ids.is_empty() {
+        return Err(AppError::Forbidden("Your company's access is suspended or closed".into()));
+    }
+
+    // Exactly one usable company → open the session inside it straight away.
+    let active_company_id: Option<Uuid> = match usable_company_ids.as_slice() {
+        [only] => Some(*only),
         _ => None,
     };
-
-    let now = Utc::now();
 
     let txn = db.begin().await?;
 
@@ -113,13 +176,56 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
 
     let mut user: users::ActiveModel = user.into();
     user.last_login_at = Set(Some(now.into()));
-    user.failed_login_count = Set(0);
+    user.failed_login_count = Set(0); // success resets the counter ("consecutive")
+    user.locked_until = Set(None); // success also lifts an expired lock
     user.updated_at = Set(now.into());
     user.update(&txn).await?;
 
     txn.commit().await?;
 
     Ok(session)
+}
+
+/// Counts one wrong password for this user, and locks the account when
+/// the count reaches `MAX_FAILED_LOGINS`.
+///
+/// The +1 is done by Postgres (`SET n = n + 1`), not in Rust: two parallel
+/// wrong attempts can't both read 4 and both write 5.
+async fn record_failed_login(db: &DatabaseConnection, user_id: Uuid) -> Result<(), AppError> {
+    let now = Utc::now();
+
+    // UPDATE users SET failed_login_count = failed_login_count + 1
+    // WHERE id = $1 RETURNING *   -> gives us the count AFTER the update
+    let updated = users::Entity::update_many()
+        .col_expr(
+            users::Column::FailedLoginCount,
+            Expr::col(users::Column::FailedLoginCount).add(1),
+        )
+        .col_expr(users::Column::UpdatedAt, Expr::value(now))
+        .filter(users::Column::Id.eq(user_id))
+        .exec_with_returning(db)
+        .await?;
+
+    let Some(user) = updated.into_iter().next() else {
+        return Ok(()); // user deleted in the meantime: nothing to lock
+    };
+
+    if user.failed_login_count >= MAX_FAILED_LOGINS {
+        // Lock AND reset the count: when the lock expires the user gets
+        // fresh tries, and an expired lock never needs cleaning up.
+        users::Entity::update_many()
+            .col_expr(
+                users::Column::LockedUntil,
+                Expr::value(now + Duration::minutes(LOCKOUT_MINUTES)),
+            )
+            .col_expr(users::Column::FailedLoginCount, Expr::value(0))
+            .col_expr(users::Column::UpdatedAt, Expr::value(now))
+            .filter(users::Column::Id.eq(user_id))
+            .exec(db)
+            .await?;
+    }
+
+    Ok(())
 }
 
 /// Minimum password length, in characters (NIST SP 800-63B: at least 8).
@@ -276,8 +382,31 @@ pub async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<AuthUs
         .await?
         .ok_or(AppError::Unauthorized)?;
 
-    if session.expires_at <= Utc::now() {
+    let now = Utc::now();
+
+    // Absolute limit: SESSION_DURATION_HOURS after login, whatever happens.
+    if session.expires_at <= now {
         return Err(AppError::Unauthorized);
+    }
+
+    // Postgres gives DateTime<FixedOffset>; chrono only subtracts two
+    // datetimes of the same type, hence .with_timezone(&Utc).
+    let idle_for = now - session.last_seen_at.with_timezone(&Utc);
+
+    // (a) CHECK: idle too long -> the session is dead, remove it.
+    //     Must run BEFORE the refresh, or a dead session would be revived.
+    if idle_for > Duration::minutes(IDLE_TIMEOUT_MINUTES) {
+        sessions::Entity::delete_by_id(session.id).exec(db).await?;
+        return Err(AppError::Unauthorized);
+    }
+
+    // (b) REFRESH: only when last_seen_at is stale, to avoid a write per request.
+    if idle_for > Duration::minutes(LAST_SEEN_REFRESH_MINUTES) {
+        sessions::Entity::update_many()
+            .col_expr(sessions::Column::LastSeenAt, Expr::value(now))
+            .filter(sessions::Column::Id.eq(session.id))
+            .exec(db)
+            .await?;
     }
 
     let user =

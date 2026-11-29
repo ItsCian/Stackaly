@@ -1,5 +1,5 @@
-import type { ApiErrorCode } from '@/lib/api';
 import { m } from '@/paraglide/messages.js';
+import type { ApiErrorCode } from './client';
 
 // One translated message per error code.
 // Record<ApiErrorCode, …> makes this exhaustive: if a new code is added
