@@ -139,14 +139,15 @@ pub async fn register(
     // Minimal sanity check only: the real proof an address works is
     // email verification (users.email_verified_at), not a regex.
     if !email.contains('@') || email.len() > 254 {
-        return Err(AppError::Validation("Invalid email address".into()));
+        return Err(AppError::validation("Invalid email address").on("email"));
     }
 
     // chars().count(), not len(): len() counts BYTES, so "ééééé" would be 10
     if input.password.expose_secret().chars().count() < MIN_PASSWORD_CHARS {
-        return Err(AppError::Validation(format!(
+        return Err(AppError::validation(format!(
             "The password must be at least {MIN_PASSWORD_CHARS} characters"
-        )));
+        ))
+        .on("password"));
     }
 
     // 2. Hash OUTSIDE the transaction: Argon2 is slow on purpose (~100ms),
@@ -216,7 +217,7 @@ pub async fn register(
 fn email_conflict(err: DbErr) -> AppError {
     match err.sql_err() {
         Some(SqlErr::UniqueConstraintViolation(_)) => {
-            AppError::Conflict("This email address is already in use".into())
+            AppError::conflict("This email address is already in use").on("email")
         }
         _ => AppError::from(err),
     }

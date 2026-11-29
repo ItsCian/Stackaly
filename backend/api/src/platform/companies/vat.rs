@@ -61,9 +61,10 @@ pub fn normalize_vat(input: &str) -> Result<String, AppError> {
 }
 
 /// One message for every failure: the user just needs to know the number
-/// is wrong, and the front end can show it next to the VAT field.
+/// is wrong. Tagged "vat_number" so the front end shows it under that field.
 fn invalid() -> AppError {
-    AppError::Validation("Invalid Belgian VAT number (expected format: BE0123456789)".into())
+    AppError::validation("Invalid Belgian VAT number (expected format: BE0123456789)")
+        .on("vat_number")
 }
 
 #[cfg(test)] // compiled only for `cargo test`

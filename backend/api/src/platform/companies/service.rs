@@ -87,11 +87,11 @@ pub async fn get_by_id(db: &DatabaseConnection, id: Uuid) -> Result<companies::M
     company.ok_or(AppError::NotFound)
 }
 
-/// Turns a duplicate VAT number into a Conflict error.
+/// Turns a duplicate VAT number into a Conflict error on the "vat_number" field.
 fn vat_conflict(err: DbErr) -> AppError {
     match err.sql_err() {
         Some(SqlErr::UniqueConstraintViolation(_)) => {
-            AppError::Conflict("A company with this VAT number already exists".into())
+            AppError::conflict("A company with this VAT number already exists").on("vat_number")
         }
         _ => AppError::from(err),
     }

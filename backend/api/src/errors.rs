@@ -1,6 +1,7 @@
 //! Application error type: every handler returns `Result<_, AppError>`,
 //! and every error is sent to the client in the same JSON format:
-//! `{ "code": "...", "message": "..." }`.
+//! `{ "code": "...", "message": "..." }`, plus `"field": "..."` when the
+//! error is about one input field (so a form can show it under that field).
 
 use axum::{
     Json,
@@ -32,12 +33,14 @@ pub enum AppError {
     Forbidden(String),
 
     /// A business rule was not respected (e.g. invalid VAT number format).
-    #[error("{0}")]
-    Validation(String),
+    /// `field`: the input field at fault, if there is one (e.g. "vat_number").
+    #[error("{message}")]
+    Validation { message: String, field: Option<&'static str> },
 
     /// The request conflicts with existing data (e.g. duplicate VAT number).
-    #[error("{0}")]
-    Conflict(String),
+    /// `field`: the input field at fault, if there is one (e.g. "email").
+    #[error("{message}")]
+    Conflict { message: String, field: Option<&'static str> },
 
     /// Axum rejected the request before the handler ran (malformed JSON,
     /// invalid path parameter). Axum's status code (400, 415, 422) is kept.
@@ -60,9 +63,9 @@ impl IntoResponse for AppError {
 
             AppError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
 
-            AppError::Validation(_) => (StatusCode::BAD_REQUEST, "validation_error"),
+            AppError::Validation { .. } => (StatusCode::BAD_REQUEST, "validation_error"),
 
-            AppError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            AppError::Conflict { .. } => (StatusCode::CONFLICT, "conflict"),
 
             // `status` is borrowed here; StatusCode is Copy, so `*` is free.
             AppError::InvalidRequest { status, .. } => (*status, "invalid_request"),
@@ -74,12 +77,40 @@ impl IntoResponse for AppError {
             }
         };
 
-        let body = json!({
+        let mut body = json!({
             "code": code,
             "message": self.to_string(),
         });
 
+        // Only these two variants carry a field; add it to the JSON when set
+        if let AppError::Validation { field: Some(field), .. }
+        | AppError::Conflict { field: Some(field), .. } = &self
+        {
+            body["field"] = json!(field);
+        }
+
         (status, Json(body)).into_response()
+    }
+}
+
+// Short constructors, so call sites stay one line:
+//   AppError::validation("Invalid email")                -> no field
+//   AppError::validation("Invalid email").on("email")    -> field "email"
+impl AppError {
+    pub fn validation(message: impl Into<String>) -> Self {
+        AppError::Validation { message: message.into(), field: None }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        AppError::Conflict { message: message.into(), field: None }
+    }
+
+    /// Attaches the input field at fault. Does nothing on other variants.
+    pub fn on(mut self, name: &'static str) -> Self {
+        if let AppError::Validation { field, .. } | AppError::Conflict { field, .. } = &mut self {
+            *field = Some(name);
+        }
+        self
     }
 }
 
@@ -89,7 +120,7 @@ impl From<DbErr> for AppError {
         match err.sql_err() {
             // Safety net: a unique violation not handled by a service gives 409, not 500.
             Some(SqlErr::UniqueConstraintViolation(_)) => {
-                AppError::Conflict("This resource already exists".into())
+                AppError::conflict("This resource already exists")
             }
             _ => AppError::Internal(err.to_string()),
         }
