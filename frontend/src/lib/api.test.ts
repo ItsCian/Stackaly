@@ -50,6 +50,15 @@ describe('api', () => {
     expect(result.ok).toBe(true);
   });
 
+  test('handles a 201 Created with an empty body', async () => {
+    // POST /auth/register answers 201 + Set-Cookie, with no body
+    mockFetch(async () => new Response(null, { status: 201 }));
+
+    const result = await api.post('/auth/register', {});
+
+    expect(result).toEqual({ ok: true, data: undefined });
+  });
+
   test('returns the error code sent by the back end', async () => {
     mockFetch(async () =>
       json({ code: 'conflict', message: 'VAT already used' }, 409),
@@ -60,6 +69,31 @@ describe('api', () => {
     expect(result).toEqual({
       ok: false,
       error: { code: 'conflict', status: 409, message: 'VAT already used' },
+    });
+  });
+
+  test('returns the field at fault when the back end sends one', async () => {
+    mockFetch(async () =>
+      json(
+        {
+          code: 'conflict',
+          message: 'This email address is already in use',
+          field: 'email',
+        },
+        409,
+      ),
+    );
+
+    const result = await api.post('/auth/register', {});
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'conflict',
+        status: 409,
+        message: 'This email address is already in use',
+        field: 'email',
+      },
     });
   });
 
