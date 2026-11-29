@@ -2,10 +2,10 @@
 // the API's field names and the form's. No React here, so it's testable
 // on its own (see form.test.ts).
 
-import type { ApiError } from '@/lib/api';
-import { errorMessage } from '@/lib/errors';
-import { MIN_PASSWORD_CHARS, passwordLength } from '@/lib/password';
-import { isValidBelgianVat } from '@/lib/vat';
+import type { ApiError } from '@/lib/api/client';
+import { errorMessage } from '@/lib/api/errors';
+import { MIN_PASSWORD_CHARS, passwordLength } from '@/lib/validation/password';
+import { isValidBelgianVat } from '@/lib/validation/vat';
 import { m } from '@/paraglide/messages.js';
 
 export type RegisterForm = {

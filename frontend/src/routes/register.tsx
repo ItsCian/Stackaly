@@ -20,7 +20,7 @@ import {
   StepReview,
 } from '@/components/register/steps';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
+import { api } from '@/lib/api/client';
 import { m } from '@/paraglide/messages.js';
 
 export const Route = createFileRoute('/register')({

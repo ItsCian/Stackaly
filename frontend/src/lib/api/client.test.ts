@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
-import { api } from './api';
+import { api } from './client';
 
 // Replace the real fetch with a fake for each test, so the tests don't
 // need the Rust server running
