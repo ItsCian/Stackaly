@@ -10,6 +10,9 @@
 // Keep this list in sync when a variant is added to AppError.
 const SERVER_ERROR_CODES = [
   'not_found',
+  'unauthorized',
+  'invalid_credentials',
+  'forbidden',
   'validation_error',
   'conflict',
   'invalid_request',
@@ -31,6 +34,9 @@ export type ApiError = {
   // The back end's English message: for logs and debugging only.
   // The UI shows a translated message built from `code` (see errors.ts).
   message?: string;
+  // The input field at fault, when the back end says which one
+  // (e.g. "email", "vat_number"), so a form can show the error under it.
+  field?: string;
 };
 
 export type ApiResult<T> =
@@ -55,12 +61,19 @@ async function readError(response: Response): Promise<ApiError> {
   try {
     const body: unknown = await response.json();
     if (typeof body === 'object' && body !== null && 'code' in body) {
-      const { code, message } = body as { code: unknown; message?: unknown };
+      const { code, message, field } = body as {
+        code: unknown;
+        message?: unknown;
+        field?: unknown;
+      };
       if (isServerErrorCode(code)) {
         return {
           code,
           status: response.status,
           message: typeof message === 'string' ? message : undefined,
+          // Spread only when present: no `field: undefined` key, so
+          // existing toEqual() checks in the tests stay exact
+          ...(typeof field === 'string' ? { field } : {}),
         };
       }
     }
@@ -102,13 +115,24 @@ async function request<T>(
     return { ok: false, error: await readError(response) };
   }
 
-  // 204 No Content (e.g. DELETE): there's no body to parse
-  if (response.status === 204) {
+  // No body to parse: 204 No Content (e.g. DELETE), but also any 2xx sent
+  // without a body, like 201 Created from POST /auth/register.
+  // Reading the text first: response.json() on an empty body would throw.
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    return {
+      ok: false,
+      error: { code: 'network_error', status: response.status },
+    };
+  }
+  if (response.status === 204 || text === '') {
     return { ok: true, data: undefined as T };
   }
 
   try {
-    return { ok: true, data: (await response.json()) as T };
+    return { ok: true, data: JSON.parse(text) as T };
   } catch {
     // A 2xx response that isn't valid JSON: a back-end bug
     return {

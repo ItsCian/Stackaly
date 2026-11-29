@@ -6,6 +6,9 @@ import { m } from '@/paraglide/messages.js';
 // to api.ts, TypeScript reports an error here until it gets a message.
 const messages: Record<ApiErrorCode, () => string> = {
   not_found: m.error_not_found,
+  unauthorized: m.error_unauthorized,
+  invalid_credentials: m.error_invalid_credentials,
+  forbidden: m.error_forbidden,
   validation_error: m.error_validation,
   conflict: m.error_conflict,
   invalid_request: m.error_invalid_request,
