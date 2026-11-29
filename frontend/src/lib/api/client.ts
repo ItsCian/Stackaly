@@ -83,6 +83,31 @@ async function readError(response: Response): Promise<ApiError> {
   return { code: 'unknown_error', status: response.status };
 }
 
+// ── Session expiry ──────────────────────────────────────────────────
+//
+// When the session dies while the user is in the app (30 min idle, logged
+// out in another tab…), the next API call gets 401 `unauthorized`.
+// Rather than every page checking for that, the client calls ONE handler,
+// registered in main.tsx, which sends the user to the login screen.
+//
+// Why a setter instead of importing the router here: the router imports
+// the pages, the pages import this client, so importing the router here
+// would create a circular import. main.tsx knows both, so it wires them.
+
+let unauthorizedHandler: (() => void) | undefined;
+
+export function setUnauthorizedHandler(handler: (() => void) | undefined) {
+  unauthorizedHandler = handler;
+}
+
+export type RequestOptions = {
+  // true: a 401 is returned to the caller like any other error, without
+  // calling the handler. For callers that handle "not logged in"
+  // themselves: the route guard (it redirects on its own) and logout
+  // (an expired session is already logged out).
+  ignoreUnauthorized?: boolean;
+};
+
 // ── Core request ────────────────────────────────────────────────────
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -91,6 +116,7 @@ async function request<T>(
   method: Method,
   path: string,
   body?: unknown,
+  options: RequestOptions = {},
 ): Promise<ApiResult<T>> {
   let response: Response;
 
@@ -112,7 +138,13 @@ async function request<T>(
   }
 
   if (!response.ok) {
-    return { ok: false, error: await readError(response) };
+    const error = await readError(response);
+    // Only `unauthorized` (no valid session). Not `invalid_credentials`:
+    // that's a wrong password on the login form, which shows its own error
+    if (error.code === 'unauthorized' && !options.ignoreUnauthorized) {
+      unauthorizedHandler?.();
+    }
+    return { ok: false, error };
   }
 
   // No body to parse: 204 No Content (e.g. DELETE), but also any 2xx sent
@@ -153,8 +185,12 @@ async function request<T>(
 //   result.data // typed as Company[]
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string, body: unknown) => request<T>('POST', path, body),
-  patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),
-  delete: <T = void>(path: string) => request<T>('DELETE', path),
+  get: <T>(path: string, options?: RequestOptions) =>
+    request<T>('GET', path, undefined, options),
+  post: <T>(path: string, body: unknown, options?: RequestOptions) =>
+    request<T>('POST', path, body, options),
+  patch: <T>(path: string, body: unknown, options?: RequestOptions) =>
+    request<T>('PATCH', path, body, options),
+  delete: <T = void>(path: string, options?: RequestOptions) =>
+    request<T>('DELETE', path, undefined, options),
 };

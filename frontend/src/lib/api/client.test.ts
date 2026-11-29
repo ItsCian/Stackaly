@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
-import { api } from './client';
+import { api, setUnauthorizedHandler } from './client';
 
 // Replace the real fetch with a fake for each test, so the tests don't
 // need the Rust server running
@@ -20,6 +20,7 @@ const json = (body: unknown, status = 200) =>
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setUnauthorizedHandler(undefined);
 });
 
 describe('api', () => {
@@ -130,5 +131,44 @@ describe('api', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('unknown_error');
+  });
+});
+
+describe('session expiry', () => {
+  const unauthorized = () =>
+    json({ code: 'unauthorized', message: 'Authentication required' }, 401);
+
+  test('calls the handler when the session is gone', async () => {
+    const handler = mock(() => {});
+    setUnauthorizedHandler(handler);
+    mockFetch(async () => unauthorized());
+
+    const result = await api.get('/companies');
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    // The caller still gets the error, so it can stop what it was doing
+    expect(result.ok).toBe(false);
+  });
+
+  test('does not call it for a wrong password', async () => {
+    const handler = mock(() => {});
+    setUnauthorizedHandler(handler);
+    mockFetch(async () =>
+      json({ code: 'invalid_credentials', message: 'Invalid' }, 401),
+    );
+
+    await api.post('/auth/login', { email: 'a@b.be', password: 'x' });
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  test('does not call it when the caller opts out', async () => {
+    const handler = mock(() => {});
+    setUnauthorizedHandler(handler);
+    mockFetch(async () => unauthorized());
+
+    await api.get('/auth/me', { ignoreUnauthorized: true });
+
+    expect(handler).not.toHaveBeenCalled();
   });
 });

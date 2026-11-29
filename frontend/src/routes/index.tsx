@@ -65,7 +65,7 @@ function HomePage() {
           <Button
             variant="outline"
             nativeButton={false}
-            render={<Link to="/dashboard" />}
+            render={<Link to="/login" />}
           >
             Se connecter
           </Button>

@@ -5,6 +5,8 @@ import {
   UserCircleIcon,
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
+import { useNavigate } from '@tanstack/react-router';
+import { useState } from 'react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   DropdownMenu,
@@ -21,6 +23,8 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
+import { logout } from '@/lib/auth/session';
+import { m } from '@/paraglide/messages.js';
 
 // "Cian Jones" → "CJ": shown when there's no avatar image
 function initials(name: string) {
@@ -42,6 +46,26 @@ export function NavUser({
   };
 }) {
   const { isMobile } = useSidebar();
+  const navigate = useNavigate();
+  const [logoutFailed, setLogoutFailed] = useState(false);
+
+  async function onLogout() {
+    setLogoutFailed(false);
+    if (await logout()) {
+      // replace: the Back button mustn't return to the dashboard
+      await navigate({
+        to: '/login',
+        search: { reason: 'logged_out' },
+        replace: true,
+      });
+      return;
+    }
+    // The session cookie is HttpOnly: only the server can delete it.
+    // If the call failed, the user is STILL logged in. Say so, rather
+    // than showing the login page on a shared shop computer while the
+    // session is actually alive.
+    setLogoutFailed(true);
+  }
 
   // The avatar + name + email block appears twice (button and menu header)
   const identity = (
@@ -59,6 +83,11 @@ export function NavUser({
 
   return (
     <SidebarMenu>
+      {logoutFailed && (
+        <p role="alert" className="px-2 text-xs text-error-text">
+          {m.logout_failed()}
+        </p>
+      )}
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -98,10 +127,9 @@ export function NavUser({
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            {/* Wired to the API's logout endpoint in step 9 */}
-            <DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void onLogout()}>
               <HugeiconsIcon icon={LogoutIcon} strokeWidth={2} />
-              Se déconnecter
+              {m.logout()}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
