@@ -58,6 +58,9 @@ type PasswordFieldProps = {
   // Message shown when there's no error (e.g. "Passwords match.")
   help?: string;
   helpTone?: 'muted' | 'success';
+  // 'new-password' (sign-up): password managers offer to generate one.
+  // 'current-password' (login): they fill in the saved one.
+  autoComplete?: 'new-password' | 'current-password';
 };
 
 export function PasswordField({
@@ -69,6 +72,7 @@ export function PasswordField({
   showStrength = false,
   help,
   helpTone = 'muted',
+  autoComplete = 'new-password',
 }: PasswordFieldProps) {
   const [visible, setVisible] = useState(false);
   const score = passwordScore(value);
@@ -84,7 +88,7 @@ export function PasswordField({
         <Input
           id={id}
           type={visible ? 'text' : 'password'}
-          autoComplete="new-password"
+          autoComplete={autoComplete}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={

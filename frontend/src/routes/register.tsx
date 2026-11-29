@@ -132,7 +132,7 @@ function RegisterPage() {
             {/* dark:invert: the logo is #111 ink, flipped to white in dark mode */}
             <img src={logo} alt="" className="h-7 w-auto dark:invert" />
           </Link>
-          <Link to="/dashboard" className="text-[15px] hover:underline">
+          <Link to="/login" className="text-[15px] hover:underline">
             {m.register_sign_in()}
           </Link>
         </header>
@@ -209,7 +209,7 @@ function RegisterPage() {
             {step === 1 && (
               <p className="text-[15px] text-muted-foreground">
                 {m.register_have_account()}{' '}
-                <Link to="/dashboard" className="text-link hover:underline">
+                <Link to="/login" className="text-link hover:underline">
                   {m.register_sign_in()}
                 </Link>
               </p>
