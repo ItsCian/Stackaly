@@ -5,131 +5,14 @@
 //! Every test uses a fresh email and VAT number, so tests can run in
 //! parallel and the test database never needs to be emptied.
 
-use api::{
-    build_app,
-    entities::{companies, memberships, sessions, users},
-    state::AppState,
-};
-use axum::{
-    Router,
-    body::Body,
-    http::{Request, StatusCode, header},
-    response::Response,
-};
+mod common;
+
+use api::entities::{memberships, sessions};
+use axum::http::{StatusCode, header};
 use chrono::{Duration, Utc};
-use http_body_util::BodyExt;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
-    Set,
-};
-use serde_json::{Value, json};
-use tower::ServiceExt;
-use uuid::Uuid;
-
-const PASSWORD: &str = "a-long-password";
-
-// ── Helpers ─────────────────────────────────────────────────────────
-// Same helpers as tests/companies.rs. Each file in tests/ is compiled as its
-// own crate, so they can't share code directly (see tests/common/ later).
-
-/// The app plus a direct database connection, to check what was stored.
-struct TestApp {
-    router: Router,
-    db: DatabaseConnection,
-}
-
-/// Builds the app like main.rs, connected to the test database.
-async fn app() -> TestApp {
-    dotenvy::dotenv().ok();
-    let url = std::env::var("TEST_DATABASE_URL")
-        .expect("TEST_DATABASE_URL must be set (run the tests with `just test`)");
-    let db =
-        sea_orm::Database::connect(&url).await.expect("failed to connect to the test database");
-
-    TestApp { router: build_app(AppState { db: db.clone() }), db }
-}
-
-/// A random VAT number that passes `normalize_vat`.
-fn unique_vat() -> String {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).unwrap();
-    let base = u64::from_le_bytes(bytes) % 20_000_000; // 0..=19_999_999
-    let check = 97 - (base % 97);
-    format!("BE{base:08}{check:02}")
-}
-
-/// An email no other test uses.
-fn unique_email() -> String {
-    format!("owner-{}@example.com", Uuid::now_v7())
-}
-
-/// A valid register body with the given email and VAT number.
-fn register_body(email: &str, vat: &str) -> Value {
-    json!({
-        "email": email,
-        "password": PASSWORD,
-        "first_name": "Test",
-        "last_name": "Owner",
-        "company": {
-            "legal_name": "Register Test",
-            "vat_number": vat,
-            "street": "Rue Test 1",
-            "postal_code": "1348",
-            "city": "Louvain-la-Neuve",
-            "country": "BE"
-        }
-    })
-}
-
-/// Sends one request, with an optional JSON body and an optional session cookie.
-async fn send(
-    app: &TestApp,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-    cookie: Option<&str>,
-) -> Response {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    let request = match body {
-        Some(json) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json.to_string())),
-        None => builder.body(Body::empty()),
-    }
-    .unwrap();
-
-    app.router.clone().oneshot(request).await.unwrap()
-}
-
-/// Reads a response body as JSON.
-async fn body_json(response: Response) -> Value {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// Keeps only "session=<token>" from a Set-Cookie header,
-/// dropping the attributes after the first ';'.
-fn session_cookie(response: &Response) -> String {
-    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
-    set_cookie.split(';').next().unwrap().to_string()
-}
-
-/// Looks up a company by its (normalized) VAT number, straight in the DB.
-async fn company_by_vat(app: &TestApp, vat: &str) -> Option<companies::Model> {
-    companies::Entity::find()
-        .filter(companies::Column::VatNumber.eq(vat))
-        .one(&app.db)
-        .await
-        .unwrap()
-}
-
-/// Looks up a user by email, straight in the DB.
-async fn user_by_email(app: &TestApp, email: &str) -> Option<users::Model> {
-    users::Entity::find().filter(users::Column::Email.eq(email)).one(&app.db).await.unwrap()
-}
+use common::*;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
+use serde_json::json;
 
 // ── Happy path ──────────────────────────────────────────────────────
 
@@ -359,41 +242,6 @@ async fn missing_company_is_rejected() {
 }
 
 // ── Login security (US-02.2 / STA-4) ────────────────────────────────
-
-/// Registers a fresh owner and returns (email, session cookie).
-async fn register_owner(app: &TestApp) -> (String, String) {
-    let email = unique_email();
-    let response =
-        send(app, "POST", "/api/auth/register", Some(register_body(&email, &unique_vat())), None)
-            .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let cookie = session_cookie(&response);
-    (email, cookie)
-}
-
-/// Tries to log in and returns the HTTP status.
-async fn login_status(app: &TestApp, email: &str, password: &str) -> StatusCode {
-    send(
-        app,
-        "POST",
-        "/api/auth/login",
-        Some(json!({ "email": email, "password": password })),
-        None,
-    )
-    .await
-    .status()
-}
-
-/// The only session of this user (a freshly registered owner has exactly one).
-async fn only_session(app: &TestApp, email: &str) -> sessions::Model {
-    let user = user_by_email(app, email).await.unwrap();
-    sessions::Entity::find()
-        .filter(sessions::Column::UserId.eq(user.id))
-        .one(&app.db)
-        .await
-        .unwrap()
-        .expect("the user should have a session")
-}
 
 /// Moves this user's session `last_seen_at` into the past, to fake idle time.
 async fn set_last_seen(app: &TestApp, email: &str, ago: Duration) {
