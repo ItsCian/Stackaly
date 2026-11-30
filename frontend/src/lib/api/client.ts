@@ -17,6 +17,7 @@ const SERVER_ERROR_CODES = [
   'conflict',
   'invalid_request',
   'internal_error',
+  'too_many_requests',
 ] as const;
 
 // Codes the front end produces itself, when there's no usable response
@@ -37,6 +38,9 @@ export type ApiError = {
   // The input field at fault, when the back end says which one
   // (e.g. "email", "vat_number"), so a form can show the error under it.
   field?: string;
+  // Seconds to wait before retrying, from the Retry-After header
+  // (sent with 429 too_many_requests), when the server gives one
+  retryAfter?: number;
 };
 
 export type ApiResult<T> =
@@ -54,10 +58,19 @@ function isServerErrorCode(value: unknown): value is ServerErrorCode {
   );
 }
 
+// Retry-After can be a number of seconds ("120") or an HTTP date. Our
+// back end always sends seconds; anything else is ignored.
+function readRetryAfter(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After');
+  if (value === null || !/^\d+$/.test(value)) return undefined;
+  return Number(value);
+}
+
 // Reads an error response body. The back end always sends
 // { code, message }, but a proxy or crash page might send HTML instead,
 // so nothing here is trusted blindly.
 async function readError(response: Response): Promise<ApiError> {
+  const retryAfter = readRetryAfter(response);
   try {
     const body: unknown = await response.json();
     if (typeof body === 'object' && body !== null && 'code' in body) {
@@ -74,6 +87,7 @@ async function readError(response: Response): Promise<ApiError> {
           // Spread only when present: no `field: undefined` key, so
           // existing toEqual() checks in the tests stay exact
           ...(typeof field === 'string' ? { field } : {}),
+          ...(retryAfter !== undefined ? { retryAfter } : {}),
         };
       }
     }

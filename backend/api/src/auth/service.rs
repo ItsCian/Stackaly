@@ -1,5 +1,13 @@
 //! Business logic for authentication. No HTTP here: takes plain values,
 //! returns Result, so it can be tested without a server.
+//!
+//! Security events are logged with `target: "security"`, so they can be
+//! filtered out of the rest (`RUST_LOG=warn,security=info`). The client IP
+//! is added by the `request{ip=...}` span (client_ip.rs). Rules:
+//! - log the user id, NEVER the password, the session token, or the email
+//!   typed at login (people sometimes type their password in the email
+//!   field: logging it would write a password in clear in the logs);
+//! - failures at `warn`, normal events (login, logout, sign-up) at `info`.
 
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -88,6 +96,14 @@ impl AuthUser {
 /// Unknown email and wrong password give the same error, in the same time,
 /// so the response never reveals which accounts exist.
 pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSession, AppError> {
+    // Longer than any password we accept at sign-up: it can't be right.
+    // Refused BEFORE hashing, so a 2 MB "password" can't keep Argon2 busy.
+    // The answer doesn't depend on the account, so being fast here reveals nothing.
+    if input.password.expose_secret().chars().count() > MAX_PASSWORD_CHARS {
+        tracing::warn!(target: "security", reason = "password_too_long", "login failed");
+        return Err(AppError::InvalidCredentials);
+    }
+
     let email = normalize_email(&input.email);
     let user = users::Entity::find().filter(users::Column::Email.eq(email)).one(db).await?;
 
@@ -117,24 +133,36 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
     // 1. Unknown email
     let user = match user {
         Some(u) => u,
-        None => return Err(AppError::InvalidCredentials),
+        None => {
+            // No user id to log, and NOT the email (see the module doc)
+            tracing::warn!(target: "security", reason = "unknown_email", "login failed");
+            return Err(AppError::InvalidCredentials);
+        }
     };
 
     // 2. Locked: refused even with the right password, and NOT counted
     //    (counting would let an attacker extend the lock forever).
     let locked = user.locked_until.is_some_and(|until| until.with_timezone(&Utc) > now);
     if locked {
+        tracing::warn!(target: "security", user_id = %user.id, reason = "locked", "login failed");
         return Err(AppError::InvalidCredentials);
     }
 
     // 3. Wrong password: count it (locks at MAX_FAILED_LOGINS)
     if !password_ok {
+        tracing::warn!(
+            target: "security",
+            user_id = %user.id,
+            reason = "wrong_password",
+            "login failed"
+        );
         record_failed_login(db, user.id).await?;
         return Err(AppError::InvalidCredentials);
     }
 
     // Past this point the password is right, so specific messages are fine.
     if user.disabled_at.is_some() {
+        tracing::warn!(target: "security", user_id = %user.id, reason = "disabled", "login failed");
         return Err(AppError::Forbidden("This account is disabled".into()));
     }
 
@@ -161,6 +189,12 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
     // Belongs to companies, but none of them is usable → can't log in.
     // (No membership at all, e.g. the super-admin, is still allowed.)
     if !memberships_with_company.is_empty() && usable_company_ids.is_empty() {
+        tracing::warn!(
+            target: "security",
+            user_id = %user.id,
+            reason = "company_unavailable",
+            "login failed"
+        );
         return Err(AppError::Forbidden("Your company's access is suspended or closed".into()));
     }
 
@@ -174,6 +208,7 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
 
     let session = create_session(&txn, user.id, active_company_id).await?;
 
+    let user_id = user.id; // `user` is moved into the ActiveModel just below
     let mut user: users::ActiveModel = user.into();
     user.last_login_at = Set(Some(now.into()));
     user.failed_login_count = Set(0); // success resets the counter ("consecutive")
@@ -182,6 +217,9 @@ pub async fn login(db: &DatabaseConnection, input: LoginRequest) -> Result<NewSe
     user.update(&txn).await?;
 
     txn.commit().await?;
+
+    // Logged AFTER the commit: if the commit failed, there was no login.
+    tracing::info!(target: "security", user_id = %user_id, "login succeeded");
 
     Ok(session)
 }
@@ -223,6 +261,13 @@ async fn record_failed_login(db: &DatabaseConnection, user_id: Uuid) -> Result<(
             .filter(users::Column::Id.eq(user_id))
             .exec(db)
             .await?;
+
+        tracing::warn!(
+            target: "security",
+            user_id = %user_id,
+            lock_minutes = LOCKOUT_MINUTES,
+            "account locked after too many failed logins"
+        );
     }
 
     Ok(())
@@ -230,6 +275,11 @@ async fn record_failed_login(db: &DatabaseConnection, user_id: Uuid) -> Result<(
 
 /// Minimum password length, in characters (NIST SP 800-63B: at least 8).
 pub const MIN_PASSWORD_CHARS: usize = 10;
+
+/// Maximum password length, in characters. OWASP: allow at least 64, so
+/// passphrases and password managers fit, but set a ceiling so no one
+/// can make the server hash megabytes. 128 is far above any real password.
+pub const MAX_PASSWORD_CHARS: usize = 128;
 
 /// Registers a new company with its owner, and logs the owner in (US-01).
 /// All or nothing: if any insert fails, nothing is kept.
@@ -249,9 +299,10 @@ pub async fn register(
     }
 
     // chars().count(), not len(): len() counts BYTES, so "ééééé" would be 10
-    if input.password.expose_secret().chars().count() < MIN_PASSWORD_CHARS {
+    let password_chars = input.password.expose_secret().chars().count();
+    if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&password_chars) {
         return Err(AppError::validation(format!(
-            "The password must be at least {MIN_PASSWORD_CHARS} characters"
+            "The password must be between {MIN_PASSWORD_CHARS} and {MAX_PASSWORD_CHARS} characters"
         ))
         .on("password"));
     }
@@ -314,6 +365,13 @@ pub async fn register(
 
     txn.commit().await?;
 
+    tracing::info!(
+        target: "security",
+        user_id = %user.id,
+        company_id = %company.id,
+        "account registered"
+    );
+
     Ok(session)
 }
 
@@ -364,10 +422,16 @@ pub async fn create_session<C: ConnectionTrait>(
 pub async fn logout(db: &DatabaseConnection, token: &str) -> Result<(), AppError> {
     let token_hash = token::hash_token(token);
 
-    sessions::Entity::delete_many()
+    // RETURNING: one query deletes the row AND tells us whose it was, for the log
+    let deleted = sessions::Entity::delete_many()
         .filter(sessions::Column::TokenHash.eq(token_hash.to_vec()))
-        .exec(db)
+        .exec_with_returning(db)
         .await?;
+
+    // Nothing deleted (already logged out, unknown token): nothing to log
+    if let Some(session) = deleted.first() {
+        tracing::info!(target: "security", user_id = %session.user_id, "logout");
+    }
 
     Ok(())
 }
@@ -380,12 +444,18 @@ pub async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<AuthUs
         .filter(sessions::Column::TokenHash.eq(token_hash.to_vec()))
         .one(db)
         .await?
-        .ok_or(AppError::Unauthorized)?;
+        .ok_or_else(|| {
+            // debug, not warn: a browser still holding a cookie for a session
+            // that was cleaned up does this all the time. It's noise, not an attack.
+            tracing::debug!(target: "security", reason = "unknown_token", "session rejected");
+            AppError::Unauthorized
+        })?;
 
     let now = Utc::now();
 
     // Absolute limit: SESSION_DURATION_HOURS after login, whatever happens.
     if session.expires_at <= now {
+        log_rejected_session(session.user_id, "expired");
         return Err(AppError::Unauthorized);
     }
 
@@ -397,6 +467,7 @@ pub async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<AuthUs
     //     Must run BEFORE the refresh, or a dead session would be revived.
     if idle_for > Duration::minutes(IDLE_TIMEOUT_MINUTES) {
         sessions::Entity::delete_by_id(session.id).exec(db).await?;
+        log_rejected_session(session.user_id, "idle_timeout");
         return Err(AppError::Unauthorized);
     }
 
@@ -413,10 +484,12 @@ pub async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<AuthUs
         users::Entity::find_by_id(session.user_id).one(db).await?.ok_or(AppError::Unauthorized)?;
 
     if user.disabled_at.is_some() {
+        log_rejected_session(user.id, "disabled");
         return Err(AppError::Forbidden("This account is disabled".into()));
     }
 
     if user.password_changed_at > session.created_at {
+        log_rejected_session(user.id, "password_changed");
         return Err(AppError::Unauthorized);
     }
 
@@ -440,4 +513,10 @@ pub async fn authenticate(db: &DatabaseConnection, token: &str) -> Result<AuthUs
         }
     };
     Ok(AuthUser { user_id: user.id, session_id: session.id, company })
+}
+
+/// One log line per rejected session, always with the same shape, so
+/// "session rejected" can be searched for in the logs with its reason.
+fn log_rejected_session(user_id: Uuid, reason: &'static str) {
+    tracing::info!(target: "security", user_id = %user_id, reason, "session rejected");
 }

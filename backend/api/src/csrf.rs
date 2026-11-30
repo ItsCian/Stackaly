@@ -21,6 +21,13 @@ pub async fn csrf(request: Request, next: Next) -> Result<Response, AppError> {
     }
 
     if !is_same_site_request(request.headers()) {
+        // The IP comes from the `request{ip=...}` span (client_ip.rs)
+        tracing::warn!(
+            target: "security",
+            method = %request.method(),
+            path = %request.uri().path(),
+            "cross-site request blocked"
+        );
         return Err(AppError::Forbidden("Cross-site request blocked".into()));
     }
 

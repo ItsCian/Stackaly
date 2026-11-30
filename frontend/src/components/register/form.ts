@@ -4,7 +4,11 @@
 
 import type { ApiError } from '@/lib/api/client';
 import { errorMessage } from '@/lib/api/errors';
-import { MIN_PASSWORD_CHARS, passwordLength } from '@/lib/validation/password';
+import {
+  MAX_PASSWORD_CHARS,
+  MIN_PASSWORD_CHARS,
+  passwordLength,
+} from '@/lib/validation/password';
 import { isValidBelgianVat } from '@/lib/validation/vat';
 import { m } from '@/paraglide/messages.js';
 
@@ -83,6 +87,18 @@ export function toRequestBody(form: RegisterForm) {
   };
 }
 
+// Same rule as the back end: between MIN and MAX characters (not bytes)
+function passwordError(password: string): string | undefined {
+  const length = passwordLength(password);
+  if (length < MIN_PASSWORD_CHARS) {
+    return m.register_error_password_too_short({ min: MIN_PASSWORD_CHARS });
+  }
+  if (length > MAX_PASSWORD_CHARS) {
+    return m.register_error_password_too_long({ max: MAX_PASSWORD_CHARS });
+  }
+  return undefined;
+}
+
 const required = (value: string) =>
   value.trim() === '' ? m.register_error_required() : undefined;
 
@@ -98,10 +114,7 @@ export function validateStep(step: Step, form: RegisterForm): FieldErrors {
     errors.email =
       required(form.email) ??
       (form.email.includes('@') ? undefined : m.register_error_email_invalid());
-    errors.password =
-      passwordLength(form.password) < MIN_PASSWORD_CHARS
-        ? m.register_error_password_too_short({ min: MIN_PASSWORD_CHARS })
-        : undefined;
+    errors.password = passwordError(form.password);
     errors.passwordConfirm =
       form.passwordConfirm !== form.password
         ? m.register_error_password_mismatch()
@@ -149,9 +162,14 @@ export function fromApiError(error: ApiError): {
     return { field, message: m.register_error_vat_invalid() };
   }
   if (error.code === 'validation_error' && field === 'password') {
+    // The server doesn't say which rule failed (too short or too long):
+    // show both limits. Rare anyway, since validateStep checks them first.
     return {
       field,
-      message: m.register_error_password_too_short({ min: MIN_PASSWORD_CHARS }),
+      message: m.register_error_password_length({
+        min: MIN_PASSWORD_CHARS,
+        max: MAX_PASSWORD_CHARS,
+      }),
     };
   }
 

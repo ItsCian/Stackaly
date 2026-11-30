@@ -13,6 +13,7 @@ const messages: Record<ApiErrorCode, () => string> = {
   conflict: m.error_conflict,
   invalid_request: m.error_invalid_request,
   internal_error: m.error_internal,
+  too_many_requests: m.error_too_many_requests,
   network_error: m.error_network,
   unknown_error: m.error_unknown,
 };
