@@ -1,7 +1,11 @@
 // Password rules shown in the sign-up form.
 
-// Same minimum as the back end (MIN_PASSWORD_CHARS in auth/service.rs)
+// Same limits as the back end (MIN/MAX_PASSWORD_CHARS in auth/service.rs)
 export const MIN_PASSWORD_CHARS = 10;
+// No `maxLength` on the <input> for this: the browser would silently CUT a
+// pasted password. A password manager would then save the full one, and
+// the user could never log in. An error message is shown instead.
+export const MAX_PASSWORD_CHARS = 128;
 
 // 0 = empty, 1 = too short, 2 = weak, 3 = medium, 4 = good, 5 = strong
 export type PasswordScore = 0 | 1 | 2 | 3 | 4 | 5;

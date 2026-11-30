@@ -4,6 +4,8 @@ pub struct Config {
     pub database_url: String,
     pub host: String,
     pub port: u16,
+    /// TRUST_PROXY=true only behind a reverse proxy that sets X-Forwarded-For.
+    pub trust_proxy: bool,
 }
 
 impl Config {
@@ -15,6 +17,9 @@ impl Config {
                 .unwrap_or_else(|_| "3000".to_string())
                 .parse::<u16>()
                 .map_err(|e| format!("PORT must be a number between 0 and 65535: {e}"))?,
+            // Off unless explicitly "true": trusting the header by mistake
+            // would let anyone choose their IP (see client_ip.rs)
+            trust_proxy: env::var("TRUST_PROXY").is_ok_and(|v| v == "true"),
         })
     }
 }

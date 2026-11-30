@@ -6,7 +6,7 @@
 use axum::{
     Json,
     extract::rejection::{JsonRejection, PathRejection},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use sea_orm::{DbErr, SqlErr};
@@ -47,6 +47,11 @@ pub enum AppError {
     #[error("{message}")]
     InvalidRequest { status: StatusCode, message: String },
 
+    /// Rate limit reached (rate_limit.rs). The client may retry after
+    /// `retry_after_secs`, sent in the standard `Retry-After` header.
+    #[error("Too many attempts. Please try again later")]
+    TooManyRequests { retry_after_secs: u64 },
+
     /// Unexpected server-side failure. The detail is logged, never sent.
     #[error("Internal server error")]
     Internal(String),
@@ -70,6 +75,10 @@ impl IntoResponse for AppError {
             // `status` is borrowed here; StatusCode is Copy, so `*` is free.
             AppError::InvalidRequest { status, .. } => (*status, "invalid_request"),
 
+            AppError::TooManyRequests { .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, "too_many_requests")
+            }
+
             AppError::Internal(detail) => {
                 tracing::error!(detail = %detail, "internal server error");
 
@@ -89,7 +98,15 @@ impl IntoResponse for AppError {
             body["field"] = json!(field);
         }
 
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+
+        // Retry-After (RFC 9110): seconds to wait. A header, not a JSON field,
+        // so any HTTP client (browser, curl, proxy) understands it.
+        if let AppError::TooManyRequests { retry_after_secs } = self {
+            response.headers_mut().insert(header::RETRY_AFTER, retry_after_secs.into());
+        }
+
+        response
     }
 }
 

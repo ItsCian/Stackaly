@@ -73,6 +73,50 @@ describe('api', () => {
     });
   });
 
+  test('reads Retry-After on a 429, in seconds', async () => {
+    mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 'too_many_requests', message: 'Too many' }),
+          {
+            status: 429,
+            headers: {
+              'Content-Type': 'application/json',
+              'Retry-After': '120',
+            },
+          },
+        ),
+    );
+
+    const result = await api.post('/auth/login', {});
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'too_many_requests',
+        status: 429,
+        message: 'Too many',
+        retryAfter: 120,
+      },
+    });
+  });
+
+  test('ignores a Retry-After that is not a number of seconds', async () => {
+    mockFetch(
+      async () =>
+        new Response(JSON.stringify({ code: 'too_many_requests' }), {
+          status: 429,
+          // The HTTP-date form: valid HTTP, but our back end never sends it
+          headers: { 'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT' },
+        }),
+    );
+
+    const result = await api.post('/auth/login', {});
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.retryAfter).toBeUndefined();
+  });
+
   test('returns the field at fault when the back end sends one', async () => {
     mockFetch(async () =>
       json(

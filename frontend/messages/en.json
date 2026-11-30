@@ -11,6 +11,7 @@
   "error_unauthorized": "Your session has expired. Please log in again.",
   "error_invalid_credentials": "Incorrect email address or password.",
   "error_forbidden": "You don't have access to this action.",
+  "error_too_many_requests": "Too many attempts. Please wait a few minutes and try again.",
   "register_title_account": "Create your account",
   "register_subtitle_account": "You first. Your business right after.",
   "register_title_company": "Your business",
@@ -63,6 +64,8 @@
   "register_error_email_invalid": "This email address isn't valid.",
   "register_error_email_taken": "This email address is already in use.",
   "register_error_password_too_short": "The password must be at least {min} characters.",
+  "register_error_password_too_long": "The password must be at most {max} characters.",
+  "register_error_password_length": "The password must be between {min} and {max} characters.",
   "register_error_password_mismatch": "Passwords don't match.",
   "register_error_vat_invalid": "This VAT number isn't valid. Check the digits.",
   "register_error_vat_taken": "A company with this VAT number already exists.",
@@ -85,6 +88,7 @@
   "login_error_password_required": "Enter your password.",
   "login_error_invalid_credentials": "Incorrect email address or password. After 5 failed attempts, logging in is blocked for 15 minutes.",
   "login_error_forbidden": "This account can't log in right now. Contact your company's owner.",
+  "login_error_too_many_requests": "Too many failed attempts from your network. Try again in {minutes} min.",
   "logout": "Log out",
   "logout_failed": "Logging out failed. Check your connection and try again."
 }

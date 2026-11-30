@@ -36,6 +36,14 @@ export function loginErrorMessage(error: ApiError): string {
     case 'invalid_credentials':
       // Mentions the lockout, since a locked account gets this same code
       return m.login_error_invalid_credentials();
+    case 'too_many_requests':
+      // Too many failed logins from this network (per-IP limit). Says how
+      // long to wait when the server tells us; generic message otherwise
+      return error.retryAfter === undefined
+        ? errorMessage(error.code)
+        : m.login_error_too_many_requests({
+            minutes: retryMinutes(error.retryAfter),
+          });
     case 'forbidden':
       // Only sent after a CORRECT password (disabled account, suspended
       // or closed company), so it reveals nothing to an attacker
@@ -44,4 +52,10 @@ export function loginErrorMessage(error: ApiError): string {
       // network_error, internal_error…: the generic message for the code
       return errorMessage(error.code);
   }
+}
+
+// Seconds -> whole minutes, rounded UP: "retry in 0 min" would be wrong,
+// and retrying a few seconds late is better than a few seconds early.
+export function retryMinutes(seconds: number): number {
+  return Math.max(1, Math.ceil(seconds / 60));
 }

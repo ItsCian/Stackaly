@@ -1,61 +1,24 @@
 //! Integration tests for /companies, against a real Postgres (db-test).
 //! Run with `just test`: it starts db-test and applies migrations first.
 
+mod common;
+
 use api::{
     auth::password::hash_password,
-    build_app,
     entities::{companies, memberships, users},
-    state::AppState,
 };
 use axum::{
-    Router,
     body::Body,
     http::{Request, StatusCode, header},
-    response::Response,
 };
-use http_body_util::BodyExt;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, NotSet, Set};
+use common::*;
+use sea_orm::{ActiveModelTrait, EntityTrait, NotSet, Set};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const PASSWORD: &str = "test-password";
-
 // ── Helpers ─────────────────────────────────────────────────────────
-
-/// The app plus a direct database connection, to set up data the API
-/// can't create yet (users and memberships, until sign-up exists).
-struct TestApp {
-    router: Router,
-    db: DatabaseConnection,
-}
-
-/// Builds the app like main.rs, connected to the test database.
-async fn app() -> TestApp {
-    dotenvy::dotenv().ok();
-    let url = std::env::var("TEST_DATABASE_URL")
-        .expect("TEST_DATABASE_URL must be set (run the tests with `just test`)");
-    let db =
-        sea_orm::Database::connect(&url).await.expect("failed to connect to the test database");
-
-    TestApp { router: build_app(AppState { db: db.clone() }), db }
-}
-
-/// A random VAT number that passes `normalize_vat`, so tests can run in
-/// parallel without clashing on the UNIQUE constraint.
-///
-/// Must be a VALID Belgian number now that the API checks the format:
-/// "BE" + 8-digit base starting with 0 or 1 + 2-digit mod-97 checksum.
-/// 20 million possible bases: a clash between runs is very unlikely,
-/// but possible if the test database is never reset.
-fn unique_vat() -> String {
-    // 8 random bytes from the OS (getrandom is already a dependency).
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).unwrap();
-    let base = u64::from_le_bytes(bytes) % 20_000_000; // 0..=19_999_999
-    let check = 97 - (base % 97);
-    format!("BE{base:08}{check:02}") // :08 keeps the leading zeros
-}
+// The generic ones (app, send, unique_vat...) live in tests/common/mod.rs.
 
 /// A valid create body with the given VAT number.
 fn company_body(vat: &str) -> Value {
@@ -67,35 +30,6 @@ fn company_body(vat: &str) -> Value {
         "city": "Brussels",
         "country": "BE"
     })
-}
-
-/// Sends one request, with an optional JSON body and an optional session cookie.
-async fn send(
-    app: &TestApp,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-    cookie: Option<&str>,
-) -> Response {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    let request = match body {
-        Some(json) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json.to_string())),
-        None => builder.body(Body::empty()),
-    }
-    .unwrap();
-
-    app.router.clone().oneshot(request).await.unwrap()
-}
-
-/// Reads a response body as JSON.
-async fn body_json(response: Response) -> Value {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 /// Creates a company through the public endpoint and returns it as JSON.

@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+
 use api::config::Config;
 use api::state::AppState;
 
@@ -16,7 +18,7 @@ async fn main() {
 
     std::sync::LazyLock::force(&api::auth::password::DUMMY_HASH);
 
-    let state = AppState { db };
+    let state = AppState::new(db, config.trust_proxy);
 
     let listener = tokio::net::TcpListener::bind(format!("{}:{}", config.host, config.port))
         .await
@@ -29,5 +31,10 @@ async fn main() {
 
     let app = api::build_app(state);
 
-    axum::serve(listener, app).await.expect("Server failed");
+    // with_connect_info: makes the client's TCP address available to the
+    // `client_ip` middleware (rate limiting and logs). Without it, every
+    // request fails with a 500 (see client_ip.rs).
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .await
+        .expect("Server failed");
 }

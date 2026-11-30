@@ -11,6 +11,7 @@
   "error_unauthorized": "Votre session a expiré. Reconnectez-vous.",
   "error_invalid_credentials": "Adresse e-mail ou mot de passe incorrect.",
   "error_forbidden": "Vous n'avez pas accès à cette action.",
+  "error_too_many_requests": "Trop de tentatives. Patientez quelques minutes avant de réessayer.",
   "register_title_account": "Créer votre compte",
   "register_subtitle_account": "D’abord vous. Votre commerce juste après.",
   "register_title_company": "Votre commerce",
@@ -63,6 +64,8 @@
   "register_error_email_invalid": "Cette adresse e-mail n’est pas valide.",
   "register_error_email_taken": "Cette adresse e-mail est déjà utilisée.",
   "register_error_password_too_short": "Le mot de passe doit contenir au moins {min} caractères.",
+  "register_error_password_too_long": "Le mot de passe doit contenir au maximum {max} caractères.",
+  "register_error_password_length": "Le mot de passe doit contenir entre {min} et {max} caractères.",
   "register_error_password_mismatch": "Les mots de passe ne correspondent pas.",
   "register_error_vat_invalid": "Ce numéro de TVA n’est pas valide. Vérifiez les chiffres.",
   "register_error_vat_taken": "Une entreprise avec ce numéro de TVA existe déjà.",
@@ -85,6 +88,7 @@
   "login_error_password_required": "Saisissez votre mot de passe.",
   "login_error_invalid_credentials": "Adresse e-mail ou mot de passe incorrect. Après 5 essais ratés, la connexion est bloquée pendant 15 minutes.",
   "login_error_forbidden": "Ce compte ne peut pas se connecter pour le moment. Contactez le propriétaire de votre entreprise.",
+  "login_error_too_many_requests": "Trop d'essais ratés depuis votre réseau. Réessayez dans {minutes} min.",
   "logout": "Se déconnecter",
   "logout_failed": "La déconnexion a échoué. Vérifiez votre connexion et réessayez."
 }

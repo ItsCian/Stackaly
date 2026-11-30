@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { errorMessage } from '@/lib/api/errors';
-import { EMPTY_LOGIN, loginErrorMessage, validateLogin } from './form';
+import {
+  EMPTY_LOGIN,
+  loginErrorMessage,
+  retryMinutes,
+  validateLogin,
+} from './form';
 
 describe('validateLogin', () => {
   test('both fields empty: one error each', () => {
@@ -36,9 +41,33 @@ describe('loginErrorMessage', () => {
     expect(message).not.toBe(errorMessage('forbidden'));
   });
 
+  test('throttled: says how many minutes to wait', () => {
+    const message = loginErrorMessage({
+      code: 'too_many_requests',
+      status: 429,
+      retryAfter: 600, // 10 minutes
+    });
+    expect(message).toContain('10');
+  });
+
+  test('throttled without Retry-After: the generic message', () => {
+    expect(loginErrorMessage({ code: 'too_many_requests', status: 429 })).toBe(
+      errorMessage('too_many_requests'),
+    );
+  });
+
   test('anything else: the generic message for the code', () => {
     expect(loginErrorMessage({ code: 'network_error', status: 0 })).toBe(
       errorMessage('network_error'),
     );
+  });
+});
+
+describe('retryMinutes', () => {
+  test('rounds up, never 0', () => {
+    expect(retryMinutes(1)).toBe(1);
+    expect(retryMinutes(60)).toBe(1);
+    expect(retryMinutes(61)).toBe(2);
+    expect(retryMinutes(900)).toBe(15);
   });
 });
